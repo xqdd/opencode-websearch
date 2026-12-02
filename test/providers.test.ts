@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
+import { executeSearch as executeAnthropicSearch } from "../src/providers/anthropic/index.js";
 import { executeSearch as executeDeepSeekSearch } from "../src/providers/deepseek/index.js";
 import { executeKimiSearch } from "../src/providers/opencode-go/kimi.js";
 import {
@@ -191,6 +192,52 @@ describe("DeepSeek web search", () => {
         time: { published: PUBLISHED },
         title: "Bun",
         url: "https://bun.sh",
+      },
+    ]);
+  });
+});
+
+// ── Anthropic-compatible gateways ──────────────────────────────────────
+
+const ANTHROPIC_RESPONSE = {
+  content: [{ text: '{"results":[]}', type: "text" }],
+  id: "msg_test",
+  model: "claude-haiku-5-5",
+  role: "assistant",
+  stop_reason: "end_turn",
+  type: "message",
+  usage: { input_tokens: 1, output_tokens: 1 },
+};
+
+describe("Anthropic web search endpoints", () => {
+  test("sends the basic tool without json_schema to compatible gateways", async () => {
+    const requests = mockFetch(ANTHROPIC_RESPONSE);
+
+    await executeAnthropicSearch(
+      { apiKey: "key", baseURL: "https://gateway.example.com", model: "claude-haiku-5-5" },
+      "query",
+      signal,
+    );
+
+    expect(requests).toHaveLength(SECOND);
+    expect(requests[FIRST]?.body.tools).toEqual([
+      { max_uses: 8, name: "web_search", type: "web_search_20250305" },
+    ]);
+    expect(requests[FIRST]?.body.output_config).toBeUndefined();
+  });
+
+  test("keeps the dynamic tool and json_schema on api.anthropic.com", async () => {
+    const requests = mockFetch(ANTHROPIC_RESPONSE);
+
+    await executeAnthropicSearch({ apiKey: "key", model: "claude-haiku-5-5" }, "query", signal);
+
+    expect(requests[FIRST]?.body.output_config).toBeDefined();
+    expect(requests[FIRST]?.body.tools).toEqual([
+      {
+        max_uses: 8,
+        name: "web_search",
+        response_inclusion: "excluded",
+        type: "web_search_20260318",
       },
     ]);
   });

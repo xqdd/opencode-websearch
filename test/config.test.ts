@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { pickModel, scanProviders, withModelRuntime } from "../src/config.js";
+import { pickModel, scanProviders, withModelRuntime, withModelSearchType } from "../src/config.js";
 import { ProviderResolution } from "../src/types.js";
 
 const SINGLE_RESULT = 1;
@@ -27,6 +27,39 @@ describe("model selection", () => {
 
     expect(picked?.modelID).toBe("claude-search");
     expect(picked?.resolution.providerID).toBe("anthropic");
+  });
+
+  test("searches with the session model even when another model is locked", () => {
+    const locked = { ...resolution("anthropic"), lockedModel: "claude-sonnet-5-5" };
+    const session = { modelID: "claude-opus-5-5", providerID: "anthropic" };
+
+    expect(
+      pickModel(
+        [locked, resolution("openai")],
+        { modelID: "gpt-6.2-sol", providerID: "openai" },
+        session,
+      )?.modelID,
+    ).toBe("claude-opus-5-5");
+  });
+
+  test("uses a locked model when the session provider is unsupported", () => {
+    const locked = { ...resolution("anthropic"), lockedModel: "claude-sonnet-5-5" };
+    const picked = pickModel([locked], null, {
+      modelID: "seaglass-alpha-free",
+      providerID: "other",
+    });
+
+    expect(picked?.modelID).toBe("claude-sonnet-5-5");
+  });
+
+  test("falls back to the default when the session provider is unsupported", () => {
+    const picked = pickModel(
+      [resolution("openai")],
+      { modelID: "gpt-6.2-sol", providerID: "openai" },
+      { modelID: "seaglass-alpha-free", providerID: "other" },
+    );
+
+    expect(picked?.modelID).toBe("gpt-6.2-sol");
   });
 
   test("uses the V2 default model when its provider is supported", () => {
@@ -121,5 +154,63 @@ describe("picked model runtime", () => {
     );
 
     expect(picked.modelBaseURL).toBe("https://opencode.ai/inference/go/anthropic/v1");
+  });
+});
+
+describe("model search type", () => {
+  const providers = [
+    { id: "gateway", package: "", settings: { baseURL: "https://gw.example.com/v1" } },
+  ];
+  const picked = {
+    modelID: "gpt-6.2-sol",
+    resolution: resolution("gateway", {
+      credentials: { apiKey: "key", baseURL: "https://gw.example.com" },
+      type: "anthropic",
+    }),
+  };
+
+  test("keeps the provider type when the model sets none", () => {
+    const result = withModelSearchType(
+      picked,
+      [{ enabled: true, modelID: "gpt-6.2-sol", providerID: "gateway" }],
+      providers,
+    );
+
+    expect(result.resolution.type).toBe("anthropic");
+  });
+
+  test("lets a model override the type and re-derives the base URL", () => {
+    const result = withModelSearchType(
+      picked,
+      [
+        {
+          enabled: true,
+          modelID: "gpt-6.2-sol",
+          providerID: "gateway",
+          settings: { websearchType: "openai" },
+        },
+      ],
+      providers,
+    );
+
+    expect(result.resolution.type).toBe("openai");
+    expect(result.resolution.credentials.baseURL).toBe("https://gw.example.com/v1");
+  });
+
+  test("ignores an unknown type", () => {
+    const result = withModelSearchType(
+      picked,
+      [
+        {
+          enabled: true,
+          modelID: "gpt-6.2-sol",
+          providerID: "gateway",
+          settings: { websearchType: "chatgpt" },
+        },
+      ],
+      providers,
+    );
+
+    expect(result.resolution.type).toBe("anthropic");
   });
 });

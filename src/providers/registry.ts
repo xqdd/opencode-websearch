@@ -30,6 +30,9 @@ const PACKAGE_TO_TYPE: Record<string, ScannableProviderType> = {
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
+/** Search API types a model may select with its `websearchType` setting. */
+const SCANNABLE_TYPES = new Set<string>(Object.values(PROVIDER_TYPES_BY_ID));
+
 const detectByID = (id: string | undefined): ScannableProviderType | null =>
   id ? (PROVIDER_TYPES_BY_ID[id] ?? null) : null;
 
@@ -61,4 +64,4 @@ const detectProviderType = (
   return null;
 };
 
-export { detectProviderType };
+export { SCANNABLE_TYPES, detectProviderType };

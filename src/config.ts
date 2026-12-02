@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 
 import { resolveCredentials } from "./auth.js";
-import { detectProviderType } from "./providers/registry.js";
+import { SCANNABLE_TYPES, detectProviderType } from "./providers/registry.js";
 import {
   DefaultModel,
   PickedModel,
@@ -26,6 +26,7 @@ interface ScannedResolution {
 const NO_RESOLUTIONS = 0;
 const UNKNOWN_MODEL = "unknown";
 const WEBSEARCH_ALWAYS = "always";
+const WEBSEARCH_TYPE_SETTING = "websearchType";
 
 // ── Provider scanning ──────────────────────────────────────────────────
 
@@ -89,13 +90,19 @@ const scanProviders = (providers: ProviderData[], models: ProviderModel[]): Scan
 // ── Route selection ────────────────────────────────────────────────────
 
 /**
- * Pick a model using the V2 default model instead of session-specific state:
- * a model locked with `"websearch": "always"`, then the default model on a supported provider.
+ * Pick a model: the session's own model when its provider is supported, then a model locked with
+ * `"websearch": "always"` (fallback for unsupported session providers), then the default model.
  */
 const pickModel = (
   resolutions: ProviderResolution[],
   defaultModel: DefaultModel | null,
+  sessionModel: DefaultModel | null = null,
 ): PickedModel | null => {
+  const own = resolutions.find((resolution) => resolution.providerID === sessionModel?.providerID);
+  if (own && sessionModel) {
+    return { modelID: sessionModel.modelID, resolution: own };
+  }
+
   const locked = resolutions.find((resolution) => resolution.lockedModel);
   if (locked?.lockedModel) {
     return { modelID: locked.lockedModel, resolution: locked };
@@ -171,16 +178,55 @@ const withModelRuntime = (picked: PickedModel, models: ProviderModel[]): PickedM
   return { ...picked, modelBaseURL: extractStringOption(model?.settings, "baseURL") };
 };
 
-const resolveSearchRoute = async (ctx: Plugin.Context): Promise<PickedModel> => {
+/**
+ * A model can override the search API type of its provider with `settings.websearchType`; without
+ * it the provider's own type (and its generic parsing) applies.
+ */
+const withModelSearchType = (
+  picked: PickedModel,
+  models: ProviderModel[],
+  providers: ProviderData[],
+): PickedModel => {
+  const model = models.find(
+    (candidate) =>
+      candidate.providerID === picked.resolution.providerID && candidate.modelID === picked.modelID,
+  );
+  const type = extractStringOption(model?.settings, WEBSEARCH_TYPE_SETTING);
+  if (!type || !SCANNABLE_TYPES.has(type) || type === picked.resolution.type) {
+    return picked;
+  }
+
+  // The provider's base URL was normalized for its own type, so derive it again for the new one.
+  const searchType = type as ScannableProviderType;
+  const provider = providers.find((candidate) => candidate.id === picked.resolution.providerID);
+  const configuredURL = extractStringOption(provider?.settings, "baseURL");
+  const baseURL = configuredURL
+    ? normalizeBaseURL(searchType, configuredURL)
+    : picked.resolution.credentials.baseURL;
+
+  return {
+    ...picked,
+    resolution: {
+      ...picked.resolution,
+      credentials: { ...picked.resolution.credentials, baseURL },
+      type: searchType,
+    },
+  };
+};
+
+const resolveSearchRoute = async (
+  ctx: Plugin.Context,
+  sessionModel: DefaultModel | null,
+): Promise<PickedModel> => {
   const [providers, models, defaultModel] = await Promise.all([
     ctx.provider.list(),
     ctx.model.list(),
     ctx.model.default(),
   ]);
   const resolutions = await loadResolutions(ctx, providers.data, models.data);
-  const picked = pickModel(resolutions, defaultModel.data);
+  const picked = pickModel(resolutions, defaultModel.data, sessionModel);
   if (picked) {
-    return withModelRuntime(picked, models.data);
+    return withModelSearchType(withModelRuntime(picked, models.data), models.data, providers.data);
   }
 
   if (resolutions.length === NO_RESOLUTIONS) {
@@ -190,4 +236,4 @@ const resolveSearchRoute = async (ctx: Plugin.Context): Promise<PickedModel> => 
   throw new Error(formatUnsupportedProviderError(defaultModel.data?.modelID ?? UNKNOWN_MODEL));
 };
 
-export { pickModel, resolveSearchRoute, scanProviders, withModelRuntime };
+export { pickModel, resolveSearchRoute, scanProviders, withModelRuntime, withModelSearchType };

@@ -19,6 +19,7 @@ const FIRST_TURN = 0;
 const MAX_CONTINUATIONS = 4;
 const MAX_SEARCH_USES = 8;
 const NEXT_TURN = 1;
+const OFFICIAL_ANTHROPIC_HOST = "api.anthropic.com";
 
 /** Latest tool, with dynamic filtering through code execution (Claude 4.6+ on Anthropic-hosted APIs). */
 const DYNAMIC_SEARCH_TOOL: Anthropic.WebSearchTool20260318 = {
@@ -37,9 +38,17 @@ const BASIC_SEARCH_TOOL: Anthropic.WebSearchTool20250305 = {
 
 // ── Execution ──────────────────────────────────────────────────────────
 
+/**
+ * Anthropic-compatible gateways (non-api.anthropic.com) mishandle the newer features: the dynamic
+ * tool returns 200 without searching, and `output_config` json_schema forces an empty placeholder
+ * result. They get the basic tool and rely on the system prompt for the JSON shape.
+ */
+const isOfficialEndpoint = (baseURL?: string): boolean =>
+  !baseURL || new URL(baseURL).hostname === OFFICIAL_ANTHROPIC_HOST;
+
 const runSearch = async (
   client: Anthropic,
-  config: SearchConfig,
+  config: SearchConfig & { useSchema: boolean },
   query: string,
   tool: SearchTool,
   signal: AbortSignal,
@@ -53,7 +62,9 @@ const runSearch = async (
         max_tokens: MAX_RESPONSE_TOKENS,
         messages,
         model: config.model,
-        output_config: { format: { schema: SEARCH_RESULTS_SCHEMA, type: "json_schema" } },
+        ...(config.useSchema
+          ? { output_config: { format: { schema: SEARCH_RESULTS_SCHEMA, type: "json_schema" } } }
+          : {}),
         system: SEARCH_SYSTEM_PROMPT,
         tools: [tool],
       },
@@ -82,13 +93,23 @@ const executeSearch = async (
     defaultHeaders: config.headers,
   });
 
+  if (!isOfficialEndpoint(config.baseURL)) {
+    return runSearch(client, { ...config, useSchema: false }, query, BASIC_SEARCH_TOOL, signal);
+  }
+
   try {
-    return await runSearch(client, config, query, DYNAMIC_SEARCH_TOOL, signal);
+    return await runSearch(
+      client,
+      { ...config, useSchema: true },
+      query,
+      DYNAMIC_SEARCH_TOOL,
+      signal,
+    );
   } catch (error) {
     if (!(error instanceof APIError) || error.status !== BAD_REQUEST) {
       throw error;
     }
-    return runSearch(client, config, query, BASIC_SEARCH_TOOL, signal);
+    return runSearch(client, { ...config, useSchema: true }, query, BASIC_SEARCH_TOOL, signal);
   }
 };
 
